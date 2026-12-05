@@ -232,3 +232,53 @@ copyButton?.addEventListener('click', async () => {
 });
 const year = document.getElementById('year');
 if (year) year.textContent = new Date().getFullYear();
+
+const projectStrip = document.getElementById('project-strip');
+if (projectStrip) {
+  const controls = document.querySelector('.project-carousel-controls');
+  const previous = controls.querySelector('[data-project-step="-1"]');
+  const next = controls.querySelector('[data-project-step="1"]');
+  const cards = [...projectStrip.children];
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  function updateProjectControls() {
+    const leftEdge = projectStrip.scrollLeft;
+    const rightEdge = leftEdge + projectStrip.clientWidth;
+    const origin = cards[0].offsetLeft;
+    previous.disabled = leftEdge <= 2;
+    next.disabled = rightEdge >= projectStrip.scrollWidth - 2;
+    for (const card of cards) {
+      const cardLeft = card.offsetLeft - origin;
+      const cardWidth = card.offsetWidth;
+      const visibleWidth = Math.min(cardLeft + cardWidth, rightEdge) - Math.max(cardLeft, leftEdge);
+      if (visibleWidth > 0 && visibleWidth < cardWidth / 3) {
+        card.dataset.peek = cardLeft < leftEdge ? 'left' : 'right';
+        card.style.setProperty('--peek-width', `${Math.ceil(visibleWidth)}px`);
+      } else {
+        delete card.dataset.peek;
+      }
+    }
+  }
+
+  function moveProjects(direction) {
+    const start = projectStrip.scrollLeft;
+    const end = projectStrip.scrollWidth - projectStrip.clientWidth;
+    const origin = cards[0].offsetLeft;
+    const stops = cards.map(card => Math.min(card.offsetLeft - origin, end));
+    const target = direction > 0
+      ? stops.find(offset => offset > start + 2)
+      : stops.findLast(offset => offset < start - 2);
+    if (target === undefined) return;
+    projectStrip.scrollTo({
+      left: target,
+      behavior: reducedMotion.matches ? 'instant' : 'smooth',
+    });
+  }
+
+  previous.addEventListener('click', () => moveProjects(-1));
+  next.addEventListener('click', () => moveProjects(1));
+  projectStrip.addEventListener('scroll', updateProjectControls, {passive: true});
+  new ResizeObserver(updateProjectControls).observe(projectStrip);
+  controls.hidden = false;
+  updateProjectControls();
+}
