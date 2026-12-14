@@ -1,18 +1,278 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex"><meta name="referrer" content="no-referrer"><title>Weizhi Du | Projects | Agent Harness Optimization</title><link rel="stylesheet" href="../assets/research.css?v=20261024-cv-sync"><script src="../assets/research.js" defer></script></head>
 <body class="project-paper"><a class="skip" href="#article">Skip to report</a><div class="reading-progress" aria-hidden="true"></div><header class="site-header"><div><nav class="brand" aria-label="Site navigation"><a class="wordmark" href="../../index.html">Weizhi Du</a><span class="brand-divider" aria-hidden="true">/</span><a class="research-home" href="../">Research</a></nav></div></header>
-<main><div class="paper-header wrap"><a class="back-link" href="../#projects">← Projects</a><p class="eyebrow">Project overview</p><h1>Kernelized Bandit Optimization for Recursive Agent Self-Improvement</h1><aside class="draft-notice" aria-label="Project status and permissions"><strong>Project status and permissions</strong><p>This project is still in development. Copyright remains with the authors and applicable rights holders. Please do not redistribute or reuse text or figures without permission.</p></aside></div>
-<div class="paper-layout wrap"><nav class="contents" aria-label="Report contents"><details open><summary>On this page</summary><div><a href="#overview" class="toc-main">Overview</a><a href="#loop" class="toc-main">How the search works</a><a href="#composing" class="toc-main">From edits to whole harnesses</a><a href="#results" class="toc-main">Evaluation</a></div></details></nav><article class="paper-body" id="article">
-<h2 id="overview">Overview</h2>
-<p>The contextual bandit learns where to edit an agent’s harness while keeping the underlying language model frozen. It treats each attempted edit as evidence about which changes are worth testing next.</p>
-<h2 id="loop">How the search works</h2>
-<p>The system runs the current harness on diagnostic tasks, then uses an LLM to explain failures from the traces. The diagnoses become a 4 × 8 numerical state. KernelUCB chooses one of 12 edit strategies across planning, tool use, verification, and recovery. Each strategy changes instructions, approved resources, or control settings.</p>
-<p>An LLM writes a typed patch. Code checks its scope and constraints before matched parent–child trials. Positive results advance to independent confirmation, with a guard against regressions in other task families. Accepted versions are archived, and evaluated attempts inform later choices whether or not they were accepted.</p>
-<figure class="research-figure"><a class="figure-link" href="../assets/agent-harness-loop-light.webp" aria-label="Enlarge figure: Eight-step harness search loop and its bandit memory"><img src="../assets/agent-harness-loop-light.webp" width="1505" height="560" loading="lazy" alt="Eight-step harness search loop and its bandit memory"><span class="enlarge">View full size ↗</span></a><figcaption>Improvement loop adapted from the project presentation. Every evaluated attempt contributes a new bandit observation.</figcaption></figure>
-<h2 id="composing">From edits to whole harnesses</h2>
-<p>The kernel shares evidence across related modules, edit types, and diagnosed states. The search can select among proposed patches or compose a harness from values stored across attempts and previous searches. Patches that were passed over can still be useful in a new combination.</p>
-<h2 id="results">Evaluation</h2>
-<p>In a replay of 144 measured harnesses, KernelUCB reached 0.44 after four rounds, while random selection reached 0.43 after 12. This was an offline replay. In separate online searches using a frozen Qwen3-8B agent, KernelUCB composition averaged <strong>54.0%</strong> success on 134 held-out ALFWorld tasks, compared with <strong>33.6%</strong> for the editor’s first choice under matched search budgets. The online comparison used three seeds and one run per policy and seed.</p>
-<figure class="research-figure"><a class="figure-link" href="../assets/agent-harness-results-light.webp" aria-label="Enlarge figure: Held-out ALFWorld task success by search strategy and seed"><img src="../assets/agent-harness-results-light.webp" width="1505" height="560" loading="lazy" alt="Held-out ALFWorld task success by search strategy and seed"><span class="enlarge">View full size ↗</span></a></figure>
+<main><div class="paper-header wrap"><a class="back-link" href="../#projects">← Projects</a><p class="eyebrow">Project report</p><h1>Kernelized Recursive Improvement via Structured Exploration of Agent Harnesses</h1><aside class="draft-notice" aria-label="Project status and permissions"><strong>Project status and permissions</strong><p>This project report is shared as a portfolio work sample and is not a peer-reviewed publication. Copyright remains with the authors and applicable rights holders. Please do not redistribute or reuse text or figures without permission.</p></aside></div>
+<div class="paper-layout wrap"><nav class="contents" aria-label="Report contents"><details open><summary>On this page</summary><div><a href="#overview" class="toc-main">Abstract</a><a href="#search-unit" class="toc-main">What should the bandit select?</a><a href="#loop" class="toc-main">Typed slots and the search loop</a><a href="#composing" class="toc-main">Kernel and acceptance protocol</a><a href="#results" class="toc-main">Benchmark evaluation</a><a href="#ablation" class="toc-main">Replay, ablation, and why composition works</a><a href="#limitations" class="toc-main">Limitations and future work</a><a href="#references" class="toc-main">References</a></div></details></nav><article class="paper-body" id="article">
+<h2 id="overview">Abstract</h2>
+<p>Testing a change to an agent harness can take dozens of rollouts.
+With frozen model weights and a fixed evaluation budget, the choice of
+what to test matters. This project represents a harness as twelve typed
+slots, keeps every valid value an editor proposes, and uses KernelUCB to
+evaluate new combinations. Composition improved final scores over the
+editor-only baseline on ALFWorld and TextWorld cooking. KernelUCB
+improved early search efficiency over random composition, while their
+final scores were similar. A replay on 144 evaluated ALFWorld harnesses
+helps explain why values can be reused across combinations.</p>
+<figure class="research-figure"><a class="figure-link" href="../assets/harness-search-comparison.webp" aria-label="Enlarge figure: ALFWorld held-out success by search rollout budget"><img src="../assets/harness-search-comparison.webp" width="647" height="457" loading="lazy" alt="ALFWorld held-out success by search rollout budget"><span class="enlarge">View full size ↗</span></a><figcaption>Figure 1 (right panel). Search curves on 134 unseen ALFWorld tasks. Thin lines are individual runs, and thick lines are means.</figcaption></figure>
+<h2 id="search-unit">What should the bandit select?</h2>
+<p>A rollout runs one task under a fixed harness and returns a score in
+[0, 1]. The objective is to choose a harness that performs well on
+unseen tasks, using only a limited number of development rollouts.</p>
+<ul>
+<li><strong>Edit strategies.</strong> The initial design chose one of
+twelve module–operator pairs and asked the editor to write a patch.
+Across rounds, the editor often proposed similar ideas under different
+strategies. The reward was also noisy and drifted as the incumbent
+improved.</li>
+<li><strong>Individual patches.</strong> The editor proposed four
+concrete patches per round. Evaluating all 68 patches from 17 rounds in
+three searches gave a retained gain of 0.063 per round for the editor’s
+first choice and 0.076 for the best patch in hindsight. The difference
+was 0.013 ± 0.006 per round.</li>
+<li><strong>Whole harnesses.</strong> The final design reuses and
+combines proposed values across rounds. An absolute score on a fixed
+evaluation panel remains comparable when the incumbent changes, and each
+evaluated harness provides evidence about all the values it
+contains.</li>
+</ul>
+<h2 id="loop">Typed slots and the search loop</h2>
+<p>The harness has four modules: planning, tool use, verification, and
+recovery. Each module has three editable fields: instructions, bindings
+to registered resources, and runtime control settings. A patch changes
+exactly one of the twelve slots. The validator restricts the patch to
+its named slot, checks size and schema constraints, and excludes
+duplicate or empty changes. The execution runtime, environment, and
+scoring function stay fixed.</p>
+<ol type="1">
+<li><strong>Diagnose.</strong> For each new incumbent, an analyzer reads
+traces from 24 diagnostic tasks and groups recurring failures by
+module.</li>
+<li><strong>Propose.</strong> The editor uses the diagnosis, sampled
+failed traces, successful behaviors to preserve, and recent measured
+options to propose four ranked patches. Every valid slot value enters
+the pool, including values that are never selected or are later
+rejected.</li>
+<li><strong>Compose.</strong> Candidates replace one or two incumbent
+slots with values from the pool. Two-slot candidates combine the ten
+highest-ranked single-slot changes, and previously evaluated harnesses
+are excluded.</li>
+<li><strong>Select.</strong> KernelUCB ranks complete candidate
+harnesses using predicted performance and uncertainty. After the third
+round, a typical search has 55–90 options.</li>
+<li><strong>Evaluate and confirm.</strong> The selected harness is
+scored on a fixed panel of 48 tasks. A candidate that beats the
+incumbent’s paired reference runs advances to a disjoint 48-task
+confirmation panel. Positive gains on both panels are required for
+acceptance. Every measured score informs the bandit.</li>
+</ol>
+<figure class="research-figure"><a class="figure-link" href="../assets/harness-composition-loop.webp" aria-label="Enlarge figure: Five-step composition loop and the slot values retained in one example search"><img src="../assets/harness-composition-loop.webp" width="1331" height="589" loading="lazy" alt="Five-step composition loop and the slot values retained in one example search"><span class="enlarge">View full size ↗</span></a><figcaption>Figure 2. The search retains proposals, builds one- and two-slot combinations, and learns from fixed-panel scores. The lower panel traces one example ALFWorld run.</figcaption></figure>
+<h2 id="composing">Kernel and acceptance protocol</h2>
+<p>For harnesses (x) and (x’), the kernel combines a constant, a sum of
+exact slot-value matches, a product across slots, and a term based on
+the editor’s confidence. The additive term pools evidence from harnesses
+with the same value in a slot. The product term allows interactions
+across slots. The confidence feature sums the editor’s confidence for
+non-seed values in the candidate.</p>
+<div class="math-scroll" role="region" aria-label="Equation" tabindex="0"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi><mo stretchy="false" form="prefix">(</mo><mi>x</mi><mo>,</mo><msup><mi>x</mi><mo>′</mo></msup><mo stretchy="false" form="postfix">)</mo><mo>=</mo><mi>l</mi><mi>a</mi><mi>m</mi><mi>b</mi><mi>d</mi><msub><mi>a</mi><mn>0</mn></msub><mo>+</mo><mi>a</mi><mi>l</mi><mi>p</mi><mi>h</mi><mi>a</mi><mi>s</mi><mi>u</mi><msubsup><mi>m</mi><mrow><mi>s</mi><mo>=</mo><mn>1</mn></mrow><mn>12</mn></msubsup><mi>m</mi><mi>a</mi><mi>t</mi><mi>h</mi><mi>b</mi><mi>f</mi><mn>1</mn><mo stretchy="false" form="prefix">[</mo><msub><mi>x</mi><mi>s</mi></msub><mo>=</mo><msubsup><mi>x</mi><mi>s</mi><mo>′</mo></msubsup><mo stretchy="false" form="postfix">]</mo><mo>+</mo><mi>g</mi><mi>a</mi><mi>m</mi><mi>m</mi><mi>a</mi><mi>p</mi><mi>r</mi><mi>o</mi><msubsup><mi>d</mi><mrow><mi>s</mi><mo>=</mo><mn>1</mn></mrow><mn>12</mn></msubsup><mi>r</mi><mi>a</mi><mi>c</mi><mrow><mn>1</mn><mo>+</mo><mi>c</mi><mo>,</mo><mi>m</mi><mi>a</mi><mi>t</mi><mi>h</mi><mi>b</mi><mi>f</mi><mn>1</mn><mo stretchy="false" form="prefix">[</mo><msub><mi>x</mi><mi>s</mi></msub><mo>=</mo><msubsup><mi>x</mi><mi>s</mi><mo>′</mo></msubsup><mo stretchy="false" form="postfix">]</mo></mrow><mrow><mn>1</mn><mo>+</mo><mi>c</mi></mrow><mo>+</mo><mi>h</mi><mi>o</mi><mo>,</mo><mi>p</mi><mi>h</mi><mi>i</mi><mo stretchy="false" form="prefix">(</mo><mi>x</mi><mo stretchy="false" form="postfix">)</mo><mi>p</mi><mi>h</mi><mi>i</mi><mo stretchy="false" form="prefix">(</mo><msup><mi>x</mi><mo>′</mo></msup><mo stretchy="false" form="postfix">)</mo><mi>.</mi></mrow><annotation encoding="application/x-tex">
+k(x,x&#39;)=lambda_0+alphasum_{s=1}^{12}mathbf{1}[x_s=x&#39;_s]
++gammaprod_{s=1}^{12}&#12;rac{1+c,mathbf{1}[x_s=x&#39;_s]}{1+c}
++ho,phi(x)phi(x&#39;).
+</annotation></semantics></math></div>
+<p>Kernel ridge regression estimates the expected score and uncertainty.
+The confidence bonus uses the estimated rollout noise and is scaled by
+0.1 in the reported runs. The bandit learns from absolute panel scores.
+Paired gains determine acceptance. At the end, a separate 36-task
+selection pool ranks a shortlist from the search before evaluation on
+held-out test tasks.</p>
+<h2 id="results">Benchmark evaluation</h2>
+<p>The executor was frozen Qwen3-8B. Claude Opus 5.5 served as both
+analyzer and editor. Each search used 1,480 rollouts, including 180
+reserved for final selection. The editor-only policy evaluated the
+first-ranked patch each round. Random composition and KernelUCB used the
+same pool, candidate construction, and acceptance protocol. ALFWorld
+used 134 held-out games and the other environments used 120 each.</p>
+<p class="table-caption" id="table-1"><strong>Table 1. Held-out scores at 740 and 1,480 search
+rollouts.</strong> Values are means ± standard errors over run seeds.
+ALFWorld and BabyAI report success rates. TextWorld and ScienceWorld
+report partial scores. The final column averages three evaluations per
+selected harness.</p><div class="table-scroll" role="region" aria-labelledby="table-1" tabindex="0"><table>
+<colgroup>
+<col style="width: 13%" />
+<col style="width: 13%" />
+<col style="width: 18%" />
+<col style="width: 18%" />
+<col style="width: 18%" />
+<col style="width: 18%" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col">Environment (seed score)</th>
+<th scope="col">Policy</th>
+<th style="text-align: right;">Seeds</th>
+<th style="text-align: right;">740</th>
+<th style="text-align: right;">1,480</th>
+<th style="text-align: right;">1,480, three tests</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ALFWorld (0.05)</td>
+<td>Editor only</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.318 ± 0.045</td>
+<td style="text-align: right;">0.336 ± 0.028</td>
+<td style="text-align: right;">0.362 ± 0.029</td>
+</tr>
+<tr>
+<td>ALFWorld</td>
+<td>Random composition</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">0.388 ± 0.041</td>
+<td style="text-align: right;">0.532 ± 0.037</td>
+<td style="text-align: right;">0.529 ± 0.041</td>
+</tr>
+<tr>
+<td>ALFWorld</td>
+<td>KernelUCB composition</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">0.502 ± 0.038</td>
+<td style="text-align: right;">0.537 ± 0.036</td>
+<td style="text-align: right;">0.541 ± 0.041</td>
+</tr>
+<tr>
+<td>TextWorld cooking (0.33)</td>
+<td>Editor only</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.416 ± 0.029</td>
+<td style="text-align: right;">0.432 ± 0.028</td>
+<td style="text-align: right;">0.427 ± 0.029</td>
+</tr>
+<tr>
+<td>TextWorld cooking</td>
+<td>Random composition</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.389 ± 0.051</td>
+<td style="text-align: right;">0.489 ± 0.014</td>
+<td style="text-align: right;">0.485 ± 0.006</td>
+</tr>
+<tr>
+<td>TextWorld cooking</td>
+<td>KernelUCB composition</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.482 ± 0.023</td>
+<td style="text-align: right;">0.508 ± 0.053</td>
+<td style="text-align: right;">0.518 ± 0.048</td>
+</tr>
+<tr>
+<td>ScienceWorld (0.25)</td>
+<td>Editor only</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.264 ± 0.019</td>
+<td style="text-align: right;">0.285 ± 0.020</td>
+<td style="text-align: right;">0.305 ± 0.011</td>
+</tr>
+<tr>
+<td>ScienceWorld</td>
+<td>Random composition</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.261 ± 0.004</td>
+<td style="text-align: right;">0.271 ± 0.010</td>
+<td style="text-align: right;">0.268 ± 0.009</td>
+</tr>
+<tr>
+<td>ScienceWorld</td>
+<td>KernelUCB composition</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.268 ± 0.018</td>
+<td style="text-align: right;">0.277 ± 0.021</td>
+<td style="text-align: right;">0.285 ± 0.024</td>
+</tr>
+<tr>
+<td>BabyAI text (0.41)</td>
+<td>Editor only</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.444 ± 0.027</td>
+<td style="text-align: right;">0.411 ± 0.012</td>
+<td style="text-align: right;">0.428 ± 0.008</td>
+</tr>
+<tr>
+<td>BabyAI text</td>
+<td>Random composition</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.417 ± 0.021</td>
+<td style="text-align: right;">0.442 ± 0.025</td>
+<td style="text-align: right;">0.449 ± 0.020</td>
+</tr>
+<tr>
+<td>BabyAI text</td>
+<td>KernelUCB composition</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.397 ± 0.003</td>
+<td style="text-align: right;">0.397 ± 0.003</td>
+<td style="text-align: right;">0.430 ± 0.012</td>
+</tr>
+</tbody>
+</table></div>
+<p>On the three shared ALFWorld seeds and a single final test per seed,
+KernelUCB composition achieved 54.0% success, random composition 51.5%,
+and editor-only search 33.6%. In TextWorld cooking, the corresponding
+means were 0.508, 0.489, and 0.432. Neither composition policy
+demonstrated substantial gains on ScienceWorld or BabyAI under the
+tested setup.</p>
+<p><strong>Early search efficiency.</strong> At 740 rollouts, KernelUCB
+led random composition by 0.103 ± 0.039 across twelve paired runs
+(paired test, p = 0.02). The pairs include six ALFWorld cold starts,
+three TextWorld runs and three ALFWorld warm starts. At 1,480 rollouts
+the difference was 0.002 ± 0.026. The half-budget checkpoint was
+selected after viewing the search curves, so the early comparison is
+exploratory.</p>
+<figure class="research-figure"><a class="figure-link" href="../assets/harness-sample-efficiency.webp" aria-label="Enlarge figure: TextWorld search curves, paired gains over random selection, and step-limit endings"><img src="../assets/harness-sample-efficiency.webp" width="1331" height="479" loading="lazy" alt="TextWorld search curves, paired gains over random selection, and step-limit endings"><span class="enlarge">View full size ↗</span></a><figcaption>Figure 3. Search efficiency across checkpoints. The paired comparison includes cold- and warm-start runs. The right panel reports rollout termination at the step limit.</figcaption></figure>
+<h2 id="ablation">Replay, ablation, and why composition works</h2>
+<p>The replay evaluated 144 combinations across 48 ALFWorld tasks (6,912
+rollouts). It split tasks into reward, confirmation, and scoring sets
+and compared selection policies over 100 splits. KernelUCB’s lead over
+random composition was about 0.12 at round four and 0.05 at round
+twelve. When restricted to one-slot changes, the advantage largely
+disappeared. Random two-slot moves recovered about half of the early
+advantage. Removing the exploration bonus reduced the lead, and the
+product kernel term gave no additional gain in this replay.</p>
+<figure class="research-figure"><a class="figure-link" href="../assets/harness-search-ablation.webp" aria-label="Enlarge figure: Replay on 144 harnesses and effects of removing search components"><img src="../assets/harness-search-ablation.webp" width="1345" height="523" loading="lazy" alt="Replay on 144 harnesses and effects of removing search components"><span class="enlarge">View full size ↗</span></a><figcaption>Figure 4. Replaying the search on fully evaluated ALFWorld harnesses isolates candidate selection, exploration, and two-slot composition.</figcaption></figure>
+<p>An additive model with an intercept and one coefficient per non-seed
+value accounted for 83% of score variance. Split-half correlation was
+0.81 for additive predictions, 0.73 for raw scores, and 0.80 with
+pairwise interactions. The largest fitted contribution, about +0.21,
+came from a planning-control patch its editor ranked fourth of four. It
+turned on planning at the start and replanning every eight steps,
+illustrating the value of keeping proposals that the editor passed
+over.</p>
+<figure class="research-figure"><a class="figure-link" href="../assets/harness-slot-additivity.webp" aria-label="Enlarge figure: Observed scores compared with additive predictions and fitted effects of individual slot values"><img src="../assets/harness-slot-additivity.webp" width="1331" height="451" loading="lazy" alt="Observed scores compared with additive predictions and fitted effects of individual slot values"><span class="enlarge">View full size ↗</span></a><figcaption>Figure 5. An additive model explains 83% of the measured score variance. The editor ranked last the slot value with the largest estimated effect.</figcaption></figure>
+<h2 id="limitations">Limitations and future work</h2>
+<p>The results use one executor and one editor, and most benchmark
+conditions have three run seeds. The early efficiency analysis is
+exploratory and the replay covers one ALFWorld search space. Final
+selection on 36 tasks introduced noise, and the scaled exploration bonus
+and approximate kernel model do not inherit standard regret guarantees.
+Learning similarity across newly proposed slot values, expanding the
+edit operators, and repeating the evaluation across models and seeds
+would test the generality of the results.</p>
+<h2 id="references">References</h2>
+<p class="reference" id="reference-1">[1] Lakshya A. Agrawal, Shangyin Tan, Dilara Soylu, Noah Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav Singhvi, Herumb Shandilya, Michael J. Ryan, Meng Jiang, Christopher Potts, Koushik Sen, Alexandros G. Dimakis, Ion Stoica, Dan Klein, Matei Zaharia, and Omar Khattab. GEPA: Reflective prompt evolution can outperform reinforcement learning. arXiv preprint arXiv:2507.19457, 2025.</p>
+<p class="reference" id="reference-2">[2] Thomas Carta, Clément Romac, Thomas Wolf, Sylvain Lamprier, Olivier Sigaud, and Pierre-Yves Oudeyer. Grounding large language models in interactive environments with online reinforcement learning. In Proceedings of the 40th International Conference on Machine Learning (ICML), volume 202 of PMLR, pages 3676–3713, 2023.</p>
+<p class="reference" id="reference-3">[3] Maxime Chevalier-Boisvert, Dzmitry Bahdanau, Salem Lahlou, Lucas Willems, Chitwan Saharia, Thien Huu Nguyen, and Yoshua Bengio. BabyAI: A platform to study the sample efficiency of grounded language learning. In International Conference on Learning Representations (ICLR), 2019. arXiv:1810.08272.</p>
+<p class="reference" id="reference-4">[4] Sayak Ray Chowdhury and Aditya Gopalan. On kernelized multi-armed bandits. In Proceedings of the 34th International Conference on Machine Learning (ICML), volume 70 of PMLR, 2017. arXiv:1704.00445.</p>
+<p class="reference" id="reference-5">[5] Marc-Alexandre Côté, Ákos Kádár, Xingdi Yuan, Ben Kybartas, Tavian Barnes, Emery Fine, James Moore, Ruo Yu Tao, Matthew Hausknecht, Layla El Asri, Mahmoud Adada, Wendy Tay, and Adam Trischler. TextWorld: A learning environment for text-based games. In Computer Games (CGW 2018), Communications in Computer and Information Science, pages 41–75. Springer, 2019. doi: 10.1007/978-3-030-24337-1_3.</p>
+<p class="reference" id="reference-6">[6] David Duvenaud, Hannes Nickisch, and Carl Edward Rasmussen. Additive Gaussian processes. In Advances in Neural Information Processing Systems (NeurIPS), volume 24, 2011. arXiv:1112.4394.</p>
+<p class="reference" id="reference-7">[7] Omar Khattab, Arnav Singhvi, Paridhi Maheshwari, Zhiyuan Zhang, Keshav Santhanam, Sri Vardhamanan, Saiful Haq, Ashutosh Sharma, Thomas T. Joshi, Hanna Moazam, Heather Miller, Matei Zaharia, and Christopher Potts. DSPy: Compiling declarative language model calls into self-improving pipelines. In International Conference on Learning Representations (ICLR), 2024. arXiv:2310.03714.</p>
+<p class="reference" id="reference-8">[8] Yoonho Lee, Roshen Nair, Qizheng Zhang, Kangwook Lee, Omar Khattab, and Chelsea Finn. Meta-harness: End-to-end optimization of model harnesses. arXiv preprint arXiv:2603.28052, 2026.</p>
+<p class="reference" id="reference-9">[9] Pingchen Lu, Xiangyi Wang, Xiang Li, Jie Mao, Zikun Qu, Junfeng Luo, Yao Shu, Bryan Kian Hsiang Low, and Zhongxiang Dai. COBRA-Skills: Contextual bandit-guided evolution for agent skill optimization. arXiv preprint arXiv:2609.11682, 2026.</p>
+<p class="reference" id="reference-10">[10] Krista Opsahl-Ong, Michael J. Ryan, Josh Purtell, David Broman, Christopher Potts, Matei Zaharia, and Omar Khattab. Optimizing instructions and demonstrations for multi-stage language model programs. In Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing (EMNLP), pages 9340–9366, 2024. doi: 10.18653/v1/2024. emnlp-main.525.</p>
+<p class="reference" id="reference-11">[11] Sungho Park, Wonjoong Kim, Rongyuan Tan, Jue Zhang, Wook-Shin Han, Pengfei Gao, Chanyoung Park, Yongqiang Yao, Rao Fu, Elsie Nallipogu, Qingwei Lin, Saravan Rajmohan, and Dongmei Zhang. AutoSaddler: Automatic harness optimization with durable updates from agent execution traces. arXiv preprint arXiv:2608.23041, 2026.</p>
+<p class="reference" id="reference-12">[12] Zhiwei Shang, Yu Huo, Mingrong Gong, An Yan, Zikun Qu, Junhao Dong, Bryan Kian Hsiang Low, Chenglin Wu, and Zhongxiang Dai. MESH-Harness: Self-improving agent harnesses via bandit-guided compositional evolution. arXiv preprint arXiv:2610.05300, 2026.</p>
+<p class="reference" id="reference-13">[13] Mohit Shridhar, Xingdi Yuan, Marc-Alexandre Côté, Yonatan Bisk, Adam Trischler, and Matthew Hausknecht. ALFWorld: Aligning text and embodied environments for interactive learning. In International Conference on Learning Representations (ICLR), 2021. arXiv:2010.03768.</p>
+<p class="reference" id="reference-14">[14] Niranjan Srinivas, Andreas Krause, Sham M. Kakade, and Matthias Seeger. Gaussian process optimization in the bandit setting: No regret and experimental design. In Proceedings of the 27th International Conference on Machine Learning (ICML), 2010. arXiv:0912.3995.</p>
+<p class="reference" id="reference-15">[15] Michal Valko, Nathaniel Korda, Rémi Munos, Ilias Flaounas, and Nello Cristianini. Finite-time analysis of kernelised contextual bandits. In Proceedings of the 29th Conference on Uncertainty in Artificial Intelligence (UAI), 2013. arXiv:1309.6869.</p>
+<p class="reference" id="reference-16">[16] Ruoyao Wang, Peter Jansen, Marc-Alexandre Côté, and Prithviraj Ammanabrolu. ScienceWorld: Is your agent smarter than a 5th grader? In Proceedings of the 2022 Conference on Empirical Methods in Natural Language Processing (EMNLP), pages 11279–11298, 2022. doi: 10.18653/ v1/2022.emnlp-main.775.</p>
+<p class="reference" id="reference-17">[17] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang, Chenxu Lv, et al. Qwen3 technical report. arXiv preprint arXiv:2505.09388, 2025.</p>
+<p class="reference" id="reference-18">[18] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan, and Yuan Cao. ReAct: Synergizing reasoning and acting in language models. In International Conference on Learning Representations (ICLR), 2023. arXiv:2210.03629.</p>
 <a class="back-link" href="../#projects">← Projects</a></article></div></main>
 <dialog class="figure-dialog" aria-label="Enlarged figure"><button class="close-figure" autofocus>Close ×</button><div class="figure-viewport"><img alt=""></div><p>Scroll to inspect the full figure.</p></dialog></body></html>

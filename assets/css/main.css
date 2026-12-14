@@ -215,6 +215,7 @@ a.contact-row { grid-template-columns: 25px 1fr; }
 .cv-header>a { font-size: .94rem; text-decoration: underline; text-underline-offset: 4px; }
 .cv-header h1 { font-size: 3.5rem; margin: 35px 0 12px; }
 .cv-header .cv-contact { font-size: 1rem; }
+.cv-updated { margin-top: 6px; font-size: .9rem; }
 .cv-request { margin-top: 28px; border-left: 3px solid var(--accent); padding: 18px 23px; background: #f0e8db; font-size: 1rem; }
 .cv-request a { color: #7c351f; text-decoration: underline; text-underline-offset: 4px; font-weight: 650; }
 .cv-main { padding-bottom: 65px; }
